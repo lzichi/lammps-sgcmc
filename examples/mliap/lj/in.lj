@@ -1,3 +1,9 @@
+# Custom per-atom outputs from a unified Python ML-IAP model, read with fix pair.
+#
+#   lj_energy  per-atom vector: half of each pair energy, compared with compute pe/atom
+#   lj_tag     per-atom array (2 columns): atom ID from data.tag, and neighbor count;
+#              read with a trigger flag, so the model computes it only every 5 steps
+
 python make_model here """
 import sys
 sys.path.insert(0, '../../../python')
@@ -5,6 +11,10 @@ import numpy as np
 from lammps.mliap.mliap_unified_lj import MLIAPUnifiedLJ
 
 class OutputLJ(MLIAPUnifiedLJ):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.custom_outputs = {'lj_energy': 0, 'lj_tag': 2}
+
     def compute_forces(self, data):
         rij = data.rij
         if isinstance(rij, np.ndarray):
@@ -17,11 +27,14 @@ class OutputLJ(MLIAPUnifiedLJ):
         fij = (12.0 * r6inv * (1.0 - 2.0 * r6inv) * r2inv)[:, None] * rij
         data.update_pair_energy(eij)
         data.update_pair_forces(fij)
-        per_atom_energy = xp.bincount(data.pair_i, weights=0.5 * eij,
-                                      minlength=data.nlocal)[:data.nlocal]
-        if xp is not np:
-            per_atom_energy = xp.asnumpy(per_atom_energy)
-        data.set_custom_output('lj_energy', per_atom_energy)
+
+        nlocal = data.nlocal
+        if data.custom_output_requested('lj_energy'):
+            energy = xp.bincount(data.pair_i, weights=0.5 * eij, minlength=nlocal)[:nlocal]
+            data.set_custom_output('lj_energy', energy)
+        if data.custom_output_requested('lj_tag'):
+            nneigh = xp.bincount(data.pair_i, minlength=nlocal)[:nlocal]
+            data.set_custom_output('lj_tag', xp.stack([data.tag[:nlocal], nneigh], axis=1))
 
 def make_model():
     OutputLJ(['Ar']).pickle('model.pkl')
@@ -37,13 +50,15 @@ region box block 0 3 0 3 0 3
 create_box 1 box
 create_atoms 1 box
 mass 1 1.0
+velocity all create 1.0 87287
 
 pair_style mliap unified model.pkl 0
 pair_coeff * * Ar
 
 fix motion all nve
-fix output all pair 1 mliap lj_energy 0
-compute energy all pe/atom
-dump atoms all custom 1 atoms.dump id f_output c_energy
+fix energy all pair 1 mliap lj_energy 0
+fix tags all pair 5 mliap lj_tag 1
+compute pe all pe/atom
+dump atoms all custom 5 atoms.dump id f_tags[1] f_tags[2] f_energy c_pe
 
-run 1
+run 10

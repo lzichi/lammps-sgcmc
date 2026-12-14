@@ -61,6 +61,9 @@ MLIAPBuildUnifiedKokkos_t<DeviceType> build_unified(char *, MLIAPDataKokkos<Devi
 void update_pair_energy(MLIAPDataKokkosDevice *, double *);
 void update_pair_forces(MLIAPDataKokkosDevice *, double *);
 void update_atom_energy(MLIAPDataKokkosDevice *, double *);
+void mliap_set_custom_output(MLIAPDataKokkosDevice *, const std::string &, const double *,
+                             const long *, int);
+bool mliap_custom_output_requested(MLIAPDataKokkosDevice *, const std::string &);
 
 }    // namespace LAMMPS_NS
 

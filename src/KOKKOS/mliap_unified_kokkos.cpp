@@ -26,6 +26,7 @@
 #include "mliap_data.h"
 #include "mliap_unified_couple_kokkos.h"
 #include "pair_mliap.h"
+#include "pair_mliap_kokkos.h"
 #include "python_compat.h"
 #include "utils.h"
 
@@ -377,6 +378,21 @@ void LAMMPS_NS::update_atom_energy(MLIAPDataKokkosDevice *data, double *ei)
     d_eatoms[i] = e;
     local_sum += e;
   },*data->energy);
+}
+
+/* ----------------------------------------------------------------------
+   per-atom custom outputs, forwarded to the pair style (see fix pair)
+   ---------------------------------------------------------------------- */
+
+void LAMMPS_NS::mliap_set_custom_output(MLIAPDataKokkosDevice *data, const std::string &name,
+                                        const double *values, const long *shape, int ndim)
+{
+  data->pairmliap->set_custom_output(name, values, shape, ndim);
+}
+
+bool LAMMPS_NS::mliap_custom_output_requested(MLIAPDataKokkosDevice *data, const std::string &name)
+{
+  return data->pairmliap->custom_output_requested(name);
 }
 
 namespace LAMMPS_NS {

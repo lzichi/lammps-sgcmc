@@ -70,10 +70,10 @@ PairMLIAPKokkos<DeviceType>::~PairMLIAPKokkos()
 template<class DeviceType>
 void PairMLIAPKokkos<DeviceType>::compute(int eflag, int vflag)
 {
-  atomKK->sync(execution_space,X_MASK | TYPE_MASK );
+  atomKK->sync(execution_space,X_MASK | TYPE_MASK | TAG_MASK);
   MLIAPDataKokkos<DeviceType> *k_data = (MLIAPDataKokkos<DeviceType>*)(data);
 
-  if (data) data->clear_custom_outputs();
+  this->clear_custom_outputs();
 
   int is_kokkos_model = (dynamic_cast<MLIAPModelKokkos<DeviceType>*>(model)) != nullptr;
   int is_kokkos_descriptor = (dynamic_cast<MLIAPDescriptorKokkos<DeviceType>*>(descriptor)) != nullptr;
@@ -172,6 +172,7 @@ void PairMLIAPKokkos<DeviceType>::allocate()
 template<class DeviceType>
 void PairMLIAPKokkos<DeviceType>::settings(int narg, char ** arg)
 {
+  this->custom_outputs.clear();
   std::vector<char*> new_args;
   int iarg=0;
   while (iarg < narg) {
@@ -217,6 +218,8 @@ void PairMLIAPKokkos<DeviceType>::settings(int narg, char ** arg)
       iarg += 3;
       model = build.model;
       descriptor = build.descriptor;
+      for (const auto &output : build.model->custom_outputs)
+        this->declare_custom_output(output.first, output.second);
 #else
       error->all(FLERR,"Using pair_style mliap unified requires ML-IAP with python support");
 #endif

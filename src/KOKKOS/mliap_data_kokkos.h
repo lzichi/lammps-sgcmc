@@ -144,6 +144,7 @@ public:
     eflag(base.eflag),
     vflag(base.vflag),
     pairmliap(PairMLIAPKokkos<LMPDeviceType>::cast(base.pairmliap)),
+    tag(base.tag),
 #if defined(KOKKOS_ENABLE_CUDA)
     dev(1)
 #else
@@ -199,6 +200,7 @@ public:
   int vflag;
 
   class PairMLIAPKokkos<LMPDeviceType> *pairmliap;    // access to pair tally functions
+  tagint *tag;                                        // atom IDs of local and ghost atoms
 
   int dev;
 
@@ -224,11 +226,6 @@ public:
 #endif
 };
 
-  void mliap_kokkos_set_custom_output(MLIAPDataKokkosDevice *dev,
-                                      const std::string &name,
-                                      const double *values,
-                                      const long *shape,
-                                      int ndim);
 
 }    // namespace LAMMPS_NS
 #endif

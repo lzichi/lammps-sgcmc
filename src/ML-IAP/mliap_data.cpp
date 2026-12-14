@@ -33,7 +33,7 @@ MLIAPData::MLIAPData(LAMMPS *lmp, int gradgradflag_in, int *map_in, class MLIAPM
     gamma(nullptr), gamma_row_index(nullptr), gamma_col_index(nullptr), egradient(nullptr),
     numneighs(nullptr), iatoms(nullptr), ielems(nullptr), itypes(nullptr), pair_i(nullptr),
     jatoms(nullptr), jelems(nullptr), elems(nullptr), lmp_firstneigh(nullptr), rij(nullptr),
-    graddesc(nullptr), model(nullptr), descriptor(nullptr), list(nullptr)
+    graddesc(nullptr), tag(nullptr), model(nullptr), descriptor(nullptr), list(nullptr)
 {
   gradgradflag = gradgradflag_in;
   map = map_in;
@@ -120,6 +120,7 @@ void MLIAPData::generate_neighdata(NeighList *list_in, int eflag_in, int vflag_i
   int nall = atom->nlocal + atom->nghost;
   nlocal = atom->nlocal;
   ntotal = nall;
+  tag = atom->tag;
 
   // grow nmax gradforce, elems arrays if necessary
 
@@ -328,44 +329,3 @@ double MLIAPData::memory_usage()
 
   return bytes;
 }
-
-const MLIAPData::CustomOutput *MLIAPData::get_custom_output(const std::string &name) const
-{
-  auto it = custom_outputs_.find(name);
-  if(it == custom_outputs_.end()) return nullptr;
-  return &it->second;
-}
-
-const std::unordered_map<std::string, MLIAPData::CustomOutput> &MLIAPData::get_custom_outputs() const
-{
-  return custom_outputs_;
-}
-
-void MLIAPData::clear_custom_outputs() { custom_outputs_.clear(); }
-
-void MLIAPData::set_custom_output_array(const std::string &name,
-                                        const double *data,
-                                        const long *shape,
-                                        int ndim)
-{
-  const long nrows = shape[0];
-  const int ncols = (ndim == 1) ? 0 : static_cast<int>(shape[1]);
-
-  CustomOutput output;
-  output.nrows = static_cast<int>(nrows);
-  output.ncols = ncols;
-
-  const long nelem = (ndim == 1) ? nrows : nrows * shape[1];
-  output.values.assign(data, data + nelem);
-
-  if (ncols > 0) {
-    output.rows.resize(output.nrows);
-    for (int i = 0; i < output.nrows; i++) {
-      output.rows[i] = output.values.data() + static_cast<long>(i) * ncols;
-    }
-  }
-
-  custom_outputs_[name] = std::move(output);
-
-}
-

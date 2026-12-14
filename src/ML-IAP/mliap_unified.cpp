@@ -27,6 +27,8 @@
 #include "mliap_unified_couple.h"
 #include "pair_mliap.h"
 
+#include <stdexcept>
+
 using namespace LAMMPS_NS;
 
 /* ---------------------------------------------------------------------- */
@@ -282,6 +284,24 @@ void LAMMPS_NS::update_pair_forces(MLIAPData *data, double *fij)
       if (data->vflag) data->pairmliap->v_tally(i, j, &fij[ii3], data->rij[ii]);
     }
   }
+}
+
+/* ----------------------------------------------------------------------
+   per-atom custom outputs, forwarded to the pair style (see fix pair)
+   ---------------------------------------------------------------------- */
+
+void LAMMPS_NS::mliap_set_custom_output(MLIAPData *data, const std::string &name,
+                                        const double *values, const long *shape, int ndim)
+{
+  if (!data->pairmliap)
+    throw std::runtime_error("set_custom_output requires pair_style mliap");
+  data->pairmliap->set_custom_output(name, values, shape, ndim);
+}
+
+bool LAMMPS_NS::mliap_custom_output_requested(MLIAPData *data, const std::string &name)
+{
+  if (!data->pairmliap) return false;
+  return data->pairmliap->custom_output_requested(name);
 }
 
 #endif

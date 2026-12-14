@@ -83,6 +83,7 @@ void MLIAPDataKokkos<DeviceType>::generate_neighdata(class NeighList *list_in, i
   int nall = atom->nlocal + atom->nghost;
   nlocal = atom->nlocal;
   ntotal = nall;
+  tag = atomKK->k_tag.template view<DeviceType>().data();    // synced by the pair style
   if (gradgradflag > -1){
     auto d_gradforce = k_gradforce.template view<DeviceType>();
     Kokkos::deep_copy(d_gradforce, 0.);
@@ -371,19 +372,6 @@ template<class DeviceType>
 MLIAPDataKokkos<DeviceType> *MLIAPDataKokkos<DeviceType>::cast(MLIAPData *ptr)
 {
   return dynamic_cast<MLIAPDataKokkos<DeviceType> *>(ptr);
-}
-
-/* ---------------------------------------------------------------------- */
-
-void mliap_kokkos_set_custom_output(MLIAPDataKokkosDevice *dev, 
-                                    const std::string &name,
-                                    const double *values,
-                                    const long *shape,
-                                    int ndim)
-{
-  auto *pair = dev->pairmliap;
-  MLIAPData *base = pair->get_data();
-  base->set_custom_output_array(name, values, shape, ndim);
 }
 
 /* ---------------------------------------------------------------------- */

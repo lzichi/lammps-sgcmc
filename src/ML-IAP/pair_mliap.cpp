@@ -42,6 +42,8 @@
 #include <cmath>
 #include <cstring>
 
+#include <stdexcept>
+
 using namespace LAMMPS_NS;
 
 /* ---------------------------------------------------------------------- */
@@ -83,6 +85,7 @@ PairMLIAP::~PairMLIAP()
 
 void PairMLIAP::compute(int eflag, int vflag)
 {
+  clear_custom_outputs();
 
   // consistency checks
   if (data->ndescriptors != model->ndescriptors)
@@ -143,6 +146,7 @@ void PairMLIAP::settings(int narg, char ** arg)
     model = nullptr;
     delete descriptor;
     descriptor = nullptr;
+    custom_outputs.clear();
   }
 
   // process keywords
@@ -208,6 +212,8 @@ void PairMLIAP::settings(int narg, char ** arg)
       iarg += 3;
       model = build.model;
       descriptor = build.descriptor;
+      for (const auto &output : build.model->custom_outputs)
+        declare_custom_output(output.first, output.second);
 #else
       error->all(FLERR,"Using pair_style mliap unified requires ML-IAP with python support");
 #endif
@@ -385,18 +391,130 @@ double PairMLIAP::memory_usage()
 }
 
 /* ----------------------------------------------------------------------
-   For FixPair
+   custom outputs of unified Python models, for fix pair
+------------------------------------------------------------------------- */
+
+void PairMLIAP::declare_custom_output(const std::string &name, int ncols)
+{
+  if (custom_outputs.count(name))
+    error->all(FLERR, "pair_style mliap custom output {} is declared twice", name);
+  custom_outputs[name].ncols = ncols;
+}
+
+/* ----------------------------------------------------------------------
+   number of columns of a custom output: 0 for a vector; a declared
+   ncols < 0 means -ncols columns per atom in the system (e.g. pairwise
+   quantities with one column per atom ID), resolved when it is needed
+------------------------------------------------------------------------- */
+
+int PairMLIAP::custom_output_ncols(const std::string &name) const
+{
+  const int ncols = custom_outputs.at(name).ncols;
+  if (ncols >= 0) return ncols;
+  const bigint n = (bigint) (-ncols) * atom->natoms;
+  if (n > MAXSMALLINT)
+    error->all(FLERR, "pair_style mliap custom output {} would have {} columns", name, n);
+  return (int) n;
+}
+
+/* ---------------------------------------------------------------------- */
+
+void PairMLIAP::clear_custom_outputs()
+{
+  for (auto &kv : custom_outputs) kv.second.valid = false;
+}
+
+/* ----------------------------------------------------------------------
+   true if a fix pair will read this output after the current compute():
+   on its trigger steps if it uses a trigger flag, else on every step
+------------------------------------------------------------------------- */
+
+bool PairMLIAP::custom_output_requested(const std::string &name) const
+{
+  auto it = custom_outputs.find(name);
+  if (it == custom_outputs.end()) return false;
+  const auto &output = it->second;
+  if (output.triggered) return output.flag != 0;
+  return output.referenced;
+}
+
+/* ----------------------------------------------------------------------
+   copy values published by the model; called from Python, so errors are
+   thrown as exceptions and turned into Python exceptions by Cython
+------------------------------------------------------------------------- */
+
+void PairMLIAP::set_custom_output(const std::string &name, const double *values,
+                                  const long *shape, int ndim)
+{
+  auto it = custom_outputs.find(name);
+  if (it == custom_outputs.end()) {
+    std::string declared;
+    for (const auto &kv : custom_outputs) declared += " " + kv.first;
+    if (declared.empty()) declared = " (none)";
+    throw std::invalid_argument("set_custom_output: output '" + name +
+                                "' is not declared in the model's custom_outputs; declared:" +
+                                declared);
+  }
+  auto &output = it->second;
+
+  const long nlocal = atom->nlocal;
+  if ((ndim != 1) && (ndim != 2))
+    throw std::invalid_argument("set_custom_output: output '" + name +
+                                "' must be a 1D or 2D array");
+  if (shape[0] != nlocal)
+    throw std::invalid_argument("set_custom_output: output '" + name + "' has " +
+                                std::to_string(shape[0]) + " rows, expected nlocal = " +
+                                std::to_string(nlocal));
+  const long ncols = (ndim == 1) ? 0 : shape[1];
+  const int expected = custom_output_ncols(name);
+  if (ncols != expected)
+    throw std::invalid_argument("set_custom_output: output '" + name + "' has " +
+                                ((ndim == 1) ? std::string("1D shape") :
+                                 std::to_string(ncols) + " columns") +
+                                ", expected " +
+                                (expected ? std::to_string(expected) + " columns" :
+                                 std::string("1D shape")));
+
+  output.values.assign(values, values + nlocal * (ncols ? ncols : 1));
+  output.rows.resize(ncols ? nlocal : 0);
+  for (long i = 0; i < (long) output.rows.size(); i++)
+    output.rows[i] = output.values.data() + i * ncols;
+  output.valid = true;
+}
+
+/* ----------------------------------------------------------------------
+   fix pair trigger flags: "<name>_flag" for a declared custom output
+------------------------------------------------------------------------- */
+
+void *PairMLIAP::extract(const char *str, int &dim)
+{
+  const std::string key(str);
+  const std::string suffix("_flag");
+  if (key.size() > suffix.size() &&
+      key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    auto it = custom_outputs.find(key.substr(0, key.size() - suffix.size()));
+    if (it != custom_outputs.end()) {
+      it->second.triggered = true;
+      dim = 0;
+      return (void *) &it->second.flag;
+    }
+  }
+  return nullptr;
+}
+
+/* ----------------------------------------------------------------------
+   fix pair access to custom outputs; ncol is known from the declaration
+   even before the first compute()
 ------------------------------------------------------------------------- */
 
 void *PairMLIAP::extract_peratom(const char *str, int &ncol)
 {
-  if (!data) return nullptr;
-
-  const auto *output = data->get_custom_output(str);
-  if (!output) return nullptr;
-
-  ncol = output->ncols;
-  if (ncol == 0) return (void *) output->values.data();
-  return (void *) output->rows.data();
+  auto it = custom_outputs.find(str);
+  if (it == custom_outputs.end()) return nullptr;
+  auto &output = it->second;
+  output.referenced = true;
+  ncol = custom_output_ncols(str);
+  if (!output.valid) return nullptr;
+  if (ncol == 0) return (void *) output.values.data();
+  return (void *) output.rows.data();
 }
-

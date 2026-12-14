@@ -22,8 +22,9 @@ PairStyle(mliap,PairMLIAP);
 
 #include "pair.h"
 
+#include <map>
 #include <string>
-#include <unordered_map>
+#include <vector>
 
 namespace LAMMPS_NS {
 
@@ -39,12 +40,32 @@ class PairMLIAP : public Pair {
   void init_style() override;
   double init_one(int, int) override;
   double memory_usage() override;
+  void *extract(const char *, int &) override;
   void *extract_peratom(const char *, int &) override;
 
-  MLIAPData *get_data() const { return data; }
+  // Per-atom custom outputs of unified Python models, read by fix pair.
+  // The model declares them at load time, so fix pair can size its columns;
+  // it publishes values during compute_forces() with data.set_custom_output().
+  void declare_custom_output(const std::string &name, int ncols);
+  void set_custom_output(const std::string &name, const double *values, const long *shape,
+                         int ndim);
+  bool custom_output_requested(const std::string &name) const;
 
  protected:
   virtual void allocate();
+  void clear_custom_outputs();
+  int custom_output_ncols(const std::string &name) const;
+
+  struct CustomOutput {
+    int ncols = 0;              // 0: vector, > 0: ncols columns, < 0: -ncols * natoms columns
+    bool referenced = false;    // some fix pair reads this output
+    bool triggered = false;     // some fix pair reads it with a trigger flag
+    int flag = 0;               // trigger flag "<name>_flag", set by fix pair on its steps
+    bool valid = false;         // published during the current compute()
+    std::vector<double> values;
+    std::vector<double *> rows;
+  };
+  std::map<std::string, CustomOutput> custom_outputs;
 
   class MLIAPModel *model;
   class MLIAPDescriptor *descriptor;

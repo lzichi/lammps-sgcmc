@@ -13,13 +13,18 @@ try:
     import torch
 except ImportError:
     pass
-from libc.stdint cimport uintptr_t
+from libc.stdint cimport uintptr_t, int32_t, int64_t
+from libcpp cimport bool as cbool
 from libcpp.string cimport string
 
 cimport cython
 from cpython.ref cimport PyObject
 from libc.stdlib cimport malloc, free
 from libc.string cimport memcpy
+
+
+cdef extern from "lmptype.h" namespace "LAMMPS_NS":
+    ctypedef int tagint    # actual width comes from lmptype.h, checked with sizeof()
 
 
 cdef extern from "lammps.h" namespace "LAMMPS_NS":
@@ -84,12 +89,11 @@ cdef extern from "mliap_data_kokkos.h" namespace "LAMMPS_NS":
         int eflag               # indicates if energy is needed
         int vflag               # indicates if virial is needed
         void * pairmliap        # pointer to base class
+        tagint * tag            # atom IDs of local and ghost atoms
         int dev
 
         void forward_exchange[CommType]  (CommType * copy_from, CommType * copy_to, int vec_len) except +
         void reverse_exchange[CommType] (CommType * copy_from, CommType * copy_to, int vec_len) except +
-
-    void mliap_kokkos_set_custom_output(MLIAPDataKokkosDevice *data, const string& name, const double* values, const long* shape, int ndim) except +
 
 cdef extern from "mliap_unified_kokkos.h" namespace "LAMMPS_NS":
     cdef cppclass MLIAPDummyDescriptor:
@@ -112,9 +116,43 @@ cdef extern from "mliap_unified_kokkos.h" namespace "LAMMPS_NS":
         int nelements;      # # of unique elements
 
         void compute_gradients(MLIAPDataKokkosDevice *)
+        void declare_custom_output(const string& name, int ncols) except +
 
     cdef void update_pair_energy(MLIAPDataKokkosDevice *, double *) except +
     cdef void update_pair_forces(MLIAPDataKokkosDevice *, double *) except +
+    cdef void mliap_set_custom_output(MLIAPDataKokkosDevice *, const string& name,
+                                      const double *values, const long *shape, int ndim) except +
+    cdef cbool mliap_custom_output_requested(MLIAPDataKokkosDevice *, const string& name) except +
+
+
+def _encode_custom_output_ncols(name, ncols):
+    """Column count of a declared custom output, as passed to the pair style.
+
+    int >= 0: fixed (0 = per-atom vector); "natoms" or "<k>*natoms": k columns per
+    atom in the system, encoded as -k and resolved by the pair style.
+    """
+    if isinstance(ncols, str):
+        text = ncols.replace(" ", "")
+        if text == "natoms":
+            return -1
+        if text.endswith("*natoms") and text[:-len("*natoms")].isdigit():
+            k = int(text[:-len("*natoms")])
+            if k > 0:
+                return -k
+        raise ValueError(f"custom output {name!r}: ncols must be an int >= 0, "
+                         f"'natoms' or '<k>*natoms', got {ncols!r}")
+    if int(ncols) < 0:
+        raise ValueError(f"custom output {name!r}: ncols must be >= 0, got {ncols}")
+    return int(ncols)
+
+
+def _custom_output_host_array(values):
+    """Contiguous float64 host copy of a numpy, cupy, or torch array."""
+    if hasattr(values, "detach"):                                        # torch
+        values = values.detach().cpu().numpy()
+    elif hasattr(values, "get") and not isinstance(values, np.ndarray):  # cupy
+        values = values.get()
+    return np.ascontiguousarray(values, dtype=np.float64)
 
 
 LOADED_MODEL = None
@@ -259,40 +297,42 @@ cdef class MLIAPDataPy:
             else:
                 raise TypeError(f"Unsupported comms type: ({copy_from_dtype})")
     
-    def set_custom_output(self, name: str, arr):
-        if self.data is NULL:
-            raise ValueError("MLIAPDataPy: data pointer is NULL")
+    @property
+    def tag(self):
+        """Atom IDs of local and ghost atoms, shape (ntotal,). Ghosts carry their owner's ID.
 
-        cdef cnp.ndarray[cnp.double_t] a
-        cdef int ndim, i
-        cdef long *shape
-        cdef string cname
+        A cupy array on the device for GPU builds, else a numpy array.
+        """
+        if self.data.tag is NULL:
+            return None
+        cdef int n = self.data.ntotal
+        if self.data.dev == 1:
+            dtype = cupy.int64 if sizeof(tagint) == 8 else cupy.int32
+            mem = cupy.cuda.UnownedMemory(ptr=int(<uintptr_t> self.data.tag),
+                                          size=n * sizeof(tagint), owner=None)
+            return cupy.ndarray((n,), dtype, memptr=cupy.cuda.MemoryPointer(mem, 0))
+        if sizeof(tagint) == 8:
+            return np.asarray(<int64_t[:n]> <int64_t *> self.data.tag)
+        return np.asarray(<int32_t[:n]> <int32_t *> self.data.tag)
 
-        a = np.ascontiguousarray(arr, dtype=np.float64)
-        ndim = a.ndim
+    def custom_output_requested(self, name: str):
+        """True if a fix pair reads custom output `name` after this compute."""
+        return mliap_custom_output_requested(self.data, name.encode("utf-8"))
 
-        if ndim != 1 and ndim != 2:
-            raise ValueError("set_custom_output only supports 1D or 2D arrays")
+    def set_custom_output(self, name: str, values):
+        """Publish a per-atom custom output declared in the model's `custom_outputs`.
 
-        cname = name.encode("utf-8")
-
-        shape = <long*> malloc(ndim * sizeof(long))
-        if not shape:
-            raise MemoryError("failed to allocate shape array")
-
-        try: 
-            for i in range(ndim):
-                shape[i] = a.shape[i]
-
-            mliap_kokkos_set_custom_output(
-                self.data,
-                cname,
-                <const double*> cnp.PyArray_DATA(a),
-                <const long*> shape,
-                ndim
-            )
-        finally:
-            free(shape)
+        values: shape (nlocal,) if declared with ncols = 0, else (nlocal, ncols);
+        numpy, cupy, or torch (CPU or GPU); copied, so it may be reused afterwards.
+        """
+        cdef cnp.ndarray a = _custom_output_host_array(values)
+        cdef long shape[2]
+        if a.ndim != 1 and a.ndim != 2:
+            raise ValueError(f"set_custom_output({name!r}): expected a 1D or 2D array, got {a.ndim}D")
+        shape[0] = a.shape[0]
+        shape[1] = a.shape[1] if a.ndim == 2 else 0
+        mliap_set_custom_output(self.data, name.encode("utf-8"),
+                                <const double *> cnp.PyArray_DATA(a), shape, a.ndim)
 
     @property
     def f(self):
@@ -581,6 +621,11 @@ cdef public object mliap_unified_connect_kokkos(char *fname, MLIAPDummyModel * m
 
     unified_int.descriptor.set_elements(elements, nelements)
     unified_int.model.nelements = nelements
+
+    outputs = getattr(unified, "custom_outputs", None) or {}
+    for name, ncols in outputs.items():
+        unified_int.model.declare_custom_output(str(name).encode("utf-8"),
+                                                <int> _encode_custom_output_ncols(name, ncols))
 
     for i, elem in enumerate(unified.element_types):
         free(elements[i])

@@ -20,6 +20,10 @@
 
 #include <Python.h>
 
+#include <string>
+#include <utility>
+#include <vector>
+
 namespace LAMMPS_NS {
 
 class MLIAPDummyDescriptor : public MLIAPDescriptor, virtual protected Pointers {
@@ -50,6 +54,13 @@ class MLIAPDummyModel : public MLIAPModel {
 
   PyObject *unified_interface;
 
+  // per-atom custom outputs declared by the Python model: (name, ncols), ncols = 0 for a vector
+  std::vector<std::pair<std::string, int>> custom_outputs;
+  void declare_custom_output(const std::string &name, int ncols)
+  {
+    custom_outputs.emplace_back(name, ncols);
+  }
+
  protected:
   void read_coeffs(char *) override;
 };
@@ -63,6 +74,8 @@ struct MLIAPBuildUnified_t {
 MLIAPBuildUnified_t build_unified(char *, MLIAPData *, LAMMPS *, char * = nullptr);
 void update_pair_energy(MLIAPData *, double *);
 void update_pair_forces(MLIAPData *, double *);
+void mliap_set_custom_output(MLIAPData *, const std::string &, const double *, const long *, int);
+bool mliap_custom_output_requested(MLIAPData *, const std::string &);
 
 }    // namespace LAMMPS_NS
 

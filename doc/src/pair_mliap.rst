@@ -263,41 +263,69 @@ cutoff manually, such as in the following example.
 Per-atom custom outputs from unified Python models
 -------------------------------------------------
 
-A unified Python model can publish per-atom values during its
-``compute_forces(data)`` call with ``data.set_custom_output(name, values)``.
-The name is a string used later by :doc:`fix pair <fix_pair>`. For use
-with ``fix pair``, pass a one-dimensional array of length ``data.nlocal``
-in LAMMPS local atom order. The method converts the values to contiguous
-``float64`` data and copies them into the pair style, so the model may
-reuse its original array after the call. ``fix pair`` exposes the result
-as one value per atom.
+A unified Python model can compute per-atom quantities besides energies
+and forces, and pass them to :doc:`fix pair <fix_pair>`. This takes three
+steps.
 
-For example, a unified Lennard-Jones model can sum half of each pair
-energy for the local atom at the center of that pair and publish the
-result as ``lj_energy``:
+1. **Declare** the outputs in the model's ``custom_outputs`` attribute, a
+   dictionary from name to number of columns. Use ``0`` for a per-atom
+   vector and ``n > 0`` for a per-atom array with ``n`` columns. Use
+   ``"natoms"`` or ``"k*natoms"`` for ``k`` columns per atom in the system,
+   for example a pairwise quantity with one column per atom ID. LAMMPS
+   reads the declarations when the model is loaded by ``pair_style``, so
+   ``fix pair`` knows the size of each output before the first step.
+
+2. **Check** in ``compute_forces(data)`` whether an output is needed:
+   ``data.custom_output_requested(name)`` is true when a ``fix pair``
+   reads that output after this force evaluation. If ``fix pair`` uses a
+   trigger flag (final ``1`` in its field list), it is true only on that
+   fix's output steps; without a trigger flag, it is true on every step.
+   Outputs that no ``fix pair`` reads are never requested, so an expensive
+   output costs nothing unless it is used.
+
+3. **Publish** the values with ``data.set_custom_output(name, values)``:
+   shape ``(data.nlocal,)`` for a vector, ``(data.nlocal, n)`` for an
+   array, in LAMMPS local atom order. ``values`` may be a numpy, cupy or
+   torch array, on the CPU or GPU; it is copied as ``float64``. Undeclared
+   names and wrong shapes raise a Python ``ValueError``.
+
+``data.tag`` holds the atom IDs of the local and ghost atoms, shape
+``(data.ntotal,)``. Ghost atoms carry the ID of the atom they are an
+image of. Use it to identify the partner atoms of pairwise quantities.
+
+For example, a unified Lennard-Jones model can publish its per-atom
+energy, and a two-column array with each atom's ID and neighbor count:
 
 .. code-block:: python
 
-   per_atom_energy = np.bincount(data.pair_i, weights=0.5 * eij,
-                                 minlength=data.nlocal)[:data.nlocal]
-   data.set_custom_output("lj_energy", per_atom_energy)
+   class OutputLJ(MLIAPUnifiedLJ):
+       def __init__(self, *args, **kwargs):
+           super().__init__(*args, **kwargs)
+           self.custom_outputs = {"lj_energy": 0, "lj_tag": 2}
 
-The corresponding LAMMPS commands retrieve and dump the values:
+       def compute_forces(self, data):
+           ...
+           if data.custom_output_requested("lj_energy"):
+               energy = np.bincount(data.pair_i, weights=0.5 * eij,
+                                    minlength=data.nlocal)[:data.nlocal]
+               data.set_custom_output("lj_energy", energy)
+           if data.custom_output_requested("lj_tag"):
+               nneigh = np.bincount(data.pair_i, minlength=data.nlocal)[:data.nlocal]
+               data.set_custom_output("lj_tag", np.stack([data.tag[:data.nlocal], nneigh], axis=1))
+
+The corresponding LAMMPS commands read every step's energies, and the
+array only every 5 steps:
 
 .. code-block:: LAMMPS
 
-   fix output all pair 1 mliap lj_energy 0
-   dump atoms all custom 1 atoms.dump id f_output
+   fix energy all pair 1 mliap lj_energy 0
+   fix tags all pair 5 mliap lj_tag 1
+   dump atoms all custom 5 atoms.dump id f_energy f_tags[1] f_tags[2]
 
-The final ``0`` in the ``fix pair`` command indicates that the output
-does not require a trigger flag. The name passed to ``fix pair`` must
-match the name passed to ``set_custom_output``. When the model computes
-on a GPU, copy the output array to host memory before calling
-``set_custom_output``; for example, use ``cupy.asnumpy(per_atom_energy)``.
-See ``examples/mliap/lj`` for a complete input that also compares the
-custom output with :doc:`compute pe/atom <compute_pe_atom>`.
-From that example directory, run the Kokkos variant with a GPU-enabled
-LAMMPS build using ``lmp -k on g 1 -sf kk -in in.lj``.
+See ``examples/mliap/lj`` for the complete input, which also compares
+the energies with :doc:`compute pe/atom <compute_pe_atom>`. Run the
+Kokkos variant with a GPU-enabled LAMMPS build using
+``lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.lj``.
 
 ----------
 
