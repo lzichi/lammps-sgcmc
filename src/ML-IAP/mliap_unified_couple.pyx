@@ -3,7 +3,6 @@
 
 import pickle
 import numpy as np
-cimport numpy as cnp
 import lammps.mliap
 
 cimport cython
@@ -375,14 +374,18 @@ cdef class MLIAPDataPy:
         values: shape (nlocal,) if declared with ncols = 0, else (nlocal, ncols);
         numpy, cupy, or torch (CPU or GPU); copied, so it may be reused afterwards.
         """
-        cdef cnp.ndarray a = _custom_output_host_array(values)
         cdef long shape[2]
+        cdef const double[::1] flat
+        cdef const double *ptr = NULL
+        a = _custom_output_host_array(values)
         if a.ndim != 1 and a.ndim != 2:
             raise ValueError(f"set_custom_output({name!r}): expected a 1D or 2D array, got {a.ndim}D")
         shape[0] = a.shape[0]
         shape[1] = a.shape[1] if a.ndim == 2 else 0
-        mliap_set_custom_output(self.data, name.encode("utf-8"),
-                                <const double *> cnp.PyArray_DATA(a), shape, a.ndim)
+        flat = a.reshape(-1)
+        if flat.shape[0] > 0:
+            ptr = &flat[0]
+        mliap_set_custom_output(self.data, name.encode("utf-8"), ptr, shape, a.ndim)
 
 
 # Interface between C and Python compute functions

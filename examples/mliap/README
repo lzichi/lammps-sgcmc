@@ -151,6 +151,25 @@ or in parallel:
 The resultant log.lammps output should be identical to that generated
 by in.melt and in.mliap.unified.lj.Ar.
 
+in.mliap.unified.lj.outputs
+---------------------------
+This demonstrates per-atom custom outputs of a unified model,
+read with fix pair. The input extends the Lennard-Jones model of
+in.mliap.unified.lj.Ar so that it publishes two custom outputs:
+the energy of each atom (lj_energy, read every step) and the force
+on each atom (lj_force, read with a trigger flag, so the model
+computes it only every 10 steps). It then compares them with
+compute pe/atom and with the forces computed by LAMMPS: the thermo
+output shows the largest deviations, which should be zero up to
+round-off.
+
+`lmp -in in.mliap.unified.lj.outputs -echo both`
+
+With the KOKKOS package on a GPU, the model receives cupy arrays
+and computes its outputs on the GPU:
+
+`lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.mliap.unified.lj.outputs`
+
 in.mliap.so3.Ni_Mo
 ------------------
 

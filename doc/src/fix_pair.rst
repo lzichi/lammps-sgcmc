@@ -87,6 +87,10 @@ columns 4-6 will store the "uinp" values.
    pair_style amoeba
    fix ex all pair 10 amoeba uind 0 uinp 0
 
+Unified Python models of :doc:`pair_style mliap <pair_mliap>` can
+define their own named quantities, as described in the section on
+per-atom custom outputs on its page.
+
 Restart, fix_modify, output, run start/stop, minimize info
 """""""""""""""""""""""""""""""""""""""""""""""""""""""""""
 

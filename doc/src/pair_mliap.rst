@@ -261,7 +261,9 @@ cutoff manually, such as in the following example.
   and loads the mliap-specific python module that is built into LAMMPS.
 
 Per-atom custom outputs from unified Python models
--------------------------------------------------
+--------------------------------------------------
+
+.. versionadded:: TBD
 
 A unified Python model can compute per-atom quantities besides energies
 and forces, and pass them to :doc:`fix pair <fix_pair>`. This takes three
@@ -322,10 +324,12 @@ array only every 5 steps:
    fix tags all pair 5 mliap lj_tag 1
    dump atoms all custom 5 atoms.dump id f_energy f_tags[1] f_tags[2]
 
-See ``examples/mliap/lj`` for the complete input, which also compares
-the energies with :doc:`compute pe/atom <compute_pe_atom>`. Run the
-Kokkos variant with a GPU-enabled LAMMPS build using
-``lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.lj``.
+See ``examples/mliap/in.mliap.unified.lj.outputs`` for a complete
+input. Its model publishes per-atom energies and forces as custom
+outputs, and the input compares them with :doc:`compute pe/atom
+<compute_pe_atom>` and the forces computed by LAMMPS. Run it with the
+KOKKOS package on a GPU using
+``lmp -k on g 1 -sf kk -pk kokkos newton on neigh half -in in.mliap.unified.lj.outputs``.
 
 ----------
 

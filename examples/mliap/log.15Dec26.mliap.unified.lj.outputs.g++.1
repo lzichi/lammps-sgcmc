@@ -1,0 +1,161 @@
+LAMMPS (13 Nov 2026)
+  using 1 OpenMP thread(s) per MPI task
+# Per-atom custom outputs of a unified ML-IAP model, read with fix pair.
+#
+# The Lennard-Jones model of in.mliap.unified.lj.Ar is extended to publish
+# two custom outputs, reconstructed independently from its pair terms:
+#
+#   lj_energy  per-atom vector: energy of each atom, read every step
+#   lj_force   per-atom array, 3 columns: force on each atom, read with a
+#              trigger flag, so the model computes it only every 10 steps
+#
+# The thermo output shows the largest deviations from compute pe/atom and
+# from the forces that LAMMPS accumulated. They are zero up to round-off.
+
+# create pickle of unified model
+
+python create_pickle here """
+import numpy as np
+from lammps.mliap.mliap_unified_lj import MLIAPUnifiedLJ
+class MLIAPUnifiedLJOutputs(MLIAPUnifiedLJ):
+    def __init__(self, element_types):
+        super().__init__(element_types)
+        # name: number of columns, 0 = per-atom vector
+        self.custom_outputs = {'lj_energy': 0, 'lj_force': 3}
+    def compute_forces(self, data):
+        # numpy arrays, or cupy arrays on the GPU with the KOKKOS package
+        if isinstance(data.rij, np.ndarray):
+            xp = np
+        else:
+            import cupy as xp
+        rij = data.rij
+        r2inv = 1.0 / xp.sum(rij * rij, axis=1)
+        r6inv = r2inv * r2inv * r2inv
+        lj1 = 4.0 * self.epsilon * self.sigma**12
+        lj2 = 4.0 * self.epsilon * self.sigma**6
+        eij = r6inv * (lj1 * r6inv - lj2)
+        fij = (r6inv * (3.0 * lj2 - 6.0 * lj2 * r6inv) * r2inv)[:, None] * rij
+        data.update_pair_energy(eij)
+        data.update_pair_forces(fij)
+        # the neighbor list is full: each pair appears once for each of its
+        # two atoms, and each appearance adds half of the pair energy and
+        # of the pair force to atom i = data.pair_i
+        nlocal = data.nlocal
+        if data.custom_output_requested('lj_energy'):
+            energy = xp.bincount(data.pair_i, weights=0.5 * eij, minlength=nlocal)[:nlocal]
+            data.set_custom_output('lj_energy', energy)
+        if data.custom_output_requested('lj_force'):
+            force = xp.stack([2.0 * xp.bincount(data.pair_i, weights=fij[:, k],
+                                                minlength=nlocal)[:nlocal]
+                              for k in range(3)], axis=1)
+            data.set_custom_output('lj_force', force)
+def create_pickle():
+    unified = MLIAPUnifiedLJOutputs(['Ar'])
+    unified.pickle('mliap_unified_lj_outputs.pkl')
+"""
+python create_pickle invoke
+
+# 3d Lennard-Jones melt
+
+units           lj
+atom_style      atomic
+
+lattice         fcc 0.8442
+Lattice spacing in x,y,z = 1.6795962 1.6795962 1.6795962
+region          box block 0 5 0 5 0 5
+create_box      1 box
+Created orthogonal box = (0 0 0) to (8.397981 8.397981 8.397981)
+  1 by 1 by 1 MPI processor grid
+create_atoms    1 box
+Created 500 atoms
+  using lattice units in orthogonal box = (0 0 0) to (8.397981 8.397981 8.397981)
+  create_atoms CPU = 0.000 seconds
+mass            1 1.0
+
+velocity        all create 3.0 87287 loop geom
+
+pair_style      mliap unified mliap_unified_lj_outputs.pkl 0
+pair_coeff      * * Ar
+
+neighbor        0.3 bin
+neigh_modify    every 20 delay 0 check no
+
+fix             1 all nve
+
+# read the custom outputs: lj_energy every step, lj_force with a trigger flag
+
+fix             energy all pair 1 mliap lj_energy 0
+fix             force all pair 10 mliap lj_force 1
+
+# compare with the per-atom energies and forces computed by LAMMPS
+
+compute         pe all pe/atom
+variable        de atom abs(f_energy-c_pe)
+variable        dfx atom abs(f_force[1]-fx)
+variable        dfy atom abs(f_force[2]-fy)
+variable        dfz atom abs(f_force[3]-fz)
+compute         maxdiff all reduce max v_de v_dfx v_dfy v_dfz
+
+#dump           1 all custom 10 dump.outputs id fx fy fz f_force[*] c_pe f_energy
+
+thermo_style    custom step temp pe c_maxdiff[*]
+thermo_modify   format float %15.8g
+thermo          10
+run             100
+Neighbor list info ...
+  update: every = 20 steps, delay = 0 steps, check = no
+  max neighbors/atom: 2000, page size: 100000
+  master list distance cutoff = 2.8
+  ghost atom cutoff = 2.8
+  binsize = 1.4, bins = 6 6 6
+  1 neighbor lists, perpetual/occasional/extra = 1 0 0
+  (1) pair mliap, perpetual
+      attributes: full, newton on
+      pair build: full/bin/atomonly
+      stencil: full/bin/3d
+      bin: standard
+Per MPI rank memory allocation (min/avg/max) = 5.502 | 5.502 | 5.502 Mbytes
+   Step          Temp          PotEng      c_maxdiff[1]   c_maxdiff[2]   c_maxdiff[3]   c_maxdiff[4] 
+         0                3      -6.7733681               0   2.5396352e-15   3.1988301e-15   5.7974459e-15
+        10        2.1419056      -5.4919177               0   3.4106051e-13   2.8421709e-13   3.4106051e-13
+        20        1.6450653      -4.7560105               0    2.344791e-13   1.7763568e-13   2.4868996e-13
+        30        1.6223234       -4.719796               0   3.6948222e-13    4.405365e-13    5.968559e-13
+        40         1.593326      -4.6754964               0   6.0396133e-13   3.4106051e-13   4.6895821e-13
+        50        1.7189439      -4.8638166               0   2.2382096e-13   4.2632564e-13   3.0891956e-13
+        60         1.641325      -4.7464608               0    3.623768e-13   2.9132252e-13   3.6948222e-13
+        70         1.649162      -4.7563771               0   3.4816594e-13    3.623768e-13   2.9132252e-13
+        80        1.6429911      -4.7470161               0   2.0605739e-13   3.7303494e-13   2.9842795e-13
+        90        1.6856543      -4.8118259               0   3.4106051e-13   2.4158453e-13   4.2632564e-13
+       100         1.724788      -4.8697083               0   2.9842795e-13   1.8829382e-13   5.1159077e-13
+Loop time of 0.159028 on 1 procs for 100 steps with 500 atoms
+
+Performance: 271650.740 tau/day, 628.821 timesteps/s, 314.411 katom-step/s
+99.5% CPU use with 1 MPI tasks x 1 OpenMP threads
+
+MPI task timing breakdown:
+Section |  min time  |  avg time  |  max time  |%varavg| %total
+---------------------------------------------------------------
+Pair    | 0.1499     | 0.1499     | 0.1499     |   0.0 | 94.26
+Neigh   | 0.0069419  | 0.0069419  | 0.0069419  |   0.0 |  4.37
+Comm    | 0.00084747 | 0.00084747 | 0.00084747 |   0.0 |  0.53
+Output  | 0.00074734 | 0.00074734 | 0.00074734 |   0.0 |  0.47
+Modify  | 0.00046024 | 0.00046024 | 0.00046024 |   0.0 |  0.29
+Other   |            | 0.0001303  |            |       |  0.08
+
+Nlocal:            500 ave         500 max         500 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Nghost:           1846 ave        1846 max        1846 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+Neighs:              0 ave           0 max           0 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+FullNghs:        37830 ave       37830 max       37830 min
+Histogram: 1 0 0 0 0 0 0 0 0 0
+
+Total # of neighbors = 37830
+Ave neighs/atom = 75.66
+Neighbor list builds = 5
+Dangerous builds not checked
+
+# clean up
+shell rm -f mliap_unified_lj_outputs.pkl
+Total wall time: 0:00:00
